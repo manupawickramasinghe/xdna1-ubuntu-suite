@@ -15,6 +15,7 @@
 #   scripts/install_xdna1_ubuntu.sh                 # everything
 #   scripts/install_xdna1_ubuntu.sh check build     # selected stages
 #   XDNA_WORKDIR=/data/xdna scripts/install_xdna1_ubuntu.sh
+#   XDNA_REF=main scripts/install_xdna1_ubuntu.sh   # track upstream instead of the tested commit
 #
 # Kernel driver: Linux >= 6.14 ships amdxdna in-tree. On such kernels the plugin
 # is built with -nokmod so DKMS doesn't build a second, out-of-tree amdxdna.ko.
@@ -24,7 +25,9 @@ set -euo pipefail
 
 WORKDIR="${XDNA_WORKDIR:-$HOME/.cache/xdna1-build}"
 SRC="$WORKDIR/xdna-driver"
-XDNA_REF="${XDNA_REF:-main}"        # branch/tag/commit of amd/xdna-driver
+# amd/xdna-driver branch/tag/commit. Default: the commit this script was tested
+# with on Pop!_OS 24.04 / kernel 7.1 (XRT 2.27.0, xrt submodule 1ea5176).
+XDNA_REF="${XDNA_REF:-45d06428a8895f305822c1201e71582c01358052}"
 JOBS="${JOBS:-$(nproc)}"
 
 c_bold=$'\e[1m'; c_red=$'\e[31m'; c_grn=$'\e[32m'; c_yel=$'\e[33m'; c_off=$'\e[0m'
@@ -162,10 +165,10 @@ stage_deps() {
 	sudo install -d /etc/security/limits.d
 	sudo tee /etc/security/limits.d/99-amdxdna.conf >/dev/null <<-'EOF'
 	# Locked memory for AMD XDNA NPU buffer objects (xdna1-ubuntu-suite)
-	*	soft	memlock	unlimited
-	*	hard	memlock	unlimited
+	@render	soft	memlock	unlimited
+	@render	hard	memlock	unlimited
 	EOF
-	ok "memlock unlimited via /etc/security/limits.d/99-amdxdna.conf"
+	ok "memlock unlimited for the render group via /etc/security/limits.d/99-amdxdna.conf"
 
 	sudo usermod -aG render "$USER"
 	ok "added $USER to 'render'"
