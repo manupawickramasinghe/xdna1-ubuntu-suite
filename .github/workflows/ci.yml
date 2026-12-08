@@ -64,6 +64,8 @@ jobs:
         run: |
           git ls-files -z '*.sh' | xargs -0 -n1 bash -n
           git ls-files -z '*.sh' | xargs -0 shellcheck -S error
+          # The docs run scripts directly (scripts/foo.sh), so commit them executable.
+          git ls-files -s '*.sh' | awk '$1 != "100755" { print "not executable:", $4; bad = 1 } END { exit bad }'
       - name: Python (ruff)
         run: git ls-files -z '*.py' | xargs -0 pipx run ruff==0.15.20 check
       - name: Workflows (actionlint)
