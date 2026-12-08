@@ -15,6 +15,8 @@ Two lessons from bring-up:
   It follows the mlir-aie host ABI: `opcode=3, instr_bo, instr_words, in..., out`, with
   `group_id(1)` for the instruction BO and `group_id(3+i)` for data BOs.
 * `xdna_daemon.cpp`: serves that kernel over a Unix socket, or runs a load generator.
+* `xdna_proto.hpp`: the socket protocol, free of XRT so `tests/proto_test.cpp` can test it with a
+  fake runner (`ctest --test-dir build`; no NPU needed).
 * `xdna_client.py`: Python client for the socket protocol.
 
 ## Getting a kernel
@@ -64,3 +66,8 @@ Protocol (little-endian): request `u32 'XDNQ' | u32 n | u64 size[n] | payloads`;
 exactly match `--in`. Payloads are read straight into the pinned input BOs, with no intermediate
 copy. The default socket is `$XDG_RUNTIME_DIR/xdna_infer.sock`, or `/run/xdna_infer.sock` when
 running as root.
+
+Clients are served one at a time (the NPU context is serial) and may keep their connection open
+between requests. Once a request has started, each read or write must make progress within
+`--io-timeout-ms` (default 10000), so a stalled client can't hold the daemon. SIGINT/SIGTERM stop
+it within ~200 ms even while a client is connected.

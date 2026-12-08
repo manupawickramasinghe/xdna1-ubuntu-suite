@@ -21,4 +21,4 @@ target_compile_options(xdna_burn PRIVATE -Wall -Wextra)
 set_target_properties(xdna_burn PROPERTIES BUILD_RPATH "${XRT_ROOT}/lib" INSTALL_RPATH "${XRT_ROOT}/lib")
 
 install(TARGETS xdna_daemon xdna_burn RUNTIME DESTINATION bin)
-install(FILES xdna_runner.hpp DESTINATION include/xdna)
+install(FILES xdna_runner.hpp xdna_proto.hpp DESTINATION include/xdna)

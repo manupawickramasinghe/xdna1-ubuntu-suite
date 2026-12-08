@@ -5,20 +5,19 @@
 //
 // Serve:
 //   xdna_daemon --xclbin final.xclbin --insts insts.bin --in 4096,4 --out 4096
-//               [--kernel MLIR_AIE] [--socket PATH]
+//               [--kernel MLIR_AIE] [--socket PATH] [--io-timeout-ms 10000]
 //
 // Load generator (watch it in btop / xdna_stat):
 //   xdna_daemon --xclbin ... --insts ... --in ... --out ... --benchmark-loop
 //               [--duty 50] [--period-ms 200] [--seconds 0]
 //
-// Wire protocol (little-endian, one request/response at a time per connection):
-//   request : u32 magic 'XDNQ' | u32 n_inputs | u64 size[n_inputs] | payloads...
-//   response: u32 magic 'XDNR' | i32 status (0 ok, else -errno) | u64 out_size | payload
-//   On error, out_size is the length of a UTF-8 error message instead.
+// Wire protocol: see xdna_proto.hpp (one request/response at a time per connection).
 //
 // Hardware context creation (xclbin load + partition setup) costs tens of ms.
 // Holding it in a daemon makes each request cost only BO sync + dispatch.
 
+#include "xdna_cli.hpp"
+#include "xdna_proto.hpp"
 #include "xdna_runner.hpp"
 
 #include <algorithm>
@@ -29,7 +28,6 @@
 #include <cstdlib>
 #include <iostream>
 #include <numeric>
-#include <sstream>
 #include <thread>
 
 #include <poll.h>
@@ -39,10 +37,6 @@
 #include <unistd.h>
 
 namespace {
-
-constexpr uint32_t kReqMagic = 0x514e4458; // "XDNQ"
-constexpr uint32_t kRspMagic = 0x524e4458; // "XDNR"
-constexpr uint32_t kMaxInputs = 16;
 
 std::atomic<bool> g_stop{false};
 
@@ -56,23 +50,16 @@ struct Options {
 	int period_ms = 200;
 	int seconds = 0;         // 0 = until Ctrl-C
 	int timeout_ms = 1000;
+	int io_timeout_ms = 10000; // per read/write on a client socket, once a request has started
 };
 
 [[noreturn]] void usage(const char* argv0, int code) {
 	std::fprintf(code ? stderr : stdout,
 	             "usage: %s --xclbin FILE --insts FILE --in BYTES[,BYTES...] --out BYTES\n"
 	             "          [--kernel NAME] [--out-pos N] [--device N] [--timeout-ms N]\n"
-	             "          [--socket PATH | --benchmark-loop [--duty 1-100] [--period-ms N] [--seconds N]]\n",
+	             "          [--socket PATH [--io-timeout-ms N] | --benchmark-loop [--duty 1-100] [--period-ms N] [--seconds N]]\n",
 	             argv0);
 	std::exit(code);
-}
-
-std::vector<size_t> parse_sizes(const std::string& s) {
-	std::vector<size_t> out;
-	std::stringstream ss(s);
-	std::string tok;
-	while (std::getline(ss, tok, ',')) out.push_back(std::stoull(tok));
-	return out;
 }
 
 std::string default_socket() {
@@ -82,6 +69,7 @@ std::string default_socket() {
 }
 
 Options parse(int argc, char** argv) {
+	using xdna::cli::number;
 	Options o;
 	for (int i = 1; i < argc; ++i) {
 		std::string a = argv[i];
@@ -89,24 +77,30 @@ Options parse(int argc, char** argv) {
 			if (i + 1 >= argc) usage(argv[0], 2);
 			return argv[++i];
 		};
-		if (a == "--xclbin") o.rc.xclbin_path = next();
-		else if (a == "--insts") o.rc.insts_path = next();
-		else if (a == "--kernel") o.rc.kernel_name = next();
-		else if (a == "--in") o.rc.input_bytes = parse_sizes(next());
-		else if (a == "--out") o.rc.output_bytes = std::stoull(next());
-		else if (a == "--out-pos") o.rc.out_pos = std::stoi(next());
-		else if (a == "--device") o.rc.device_index = static_cast<unsigned>(std::stoul(next()));
-		else if (a == "--socket") o.socket_path = next();
-		else if (a == "--benchmark-loop") o.benchmark = true;
-		else if (a == "--duty") o.duty = std::stoi(next());
-		else if (a == "--period-ms") o.period_ms = std::stoi(next());
-		else if (a == "--seconds") o.seconds = std::stoi(next());
-		else if (a == "--timeout-ms") o.timeout_ms = std::stoi(next());
-		else if (a == "-h" || a == "--help") usage(argv[0], 0);
-		else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); usage(argv[0], 2); }
+		try {
+			if (a == "--xclbin") o.rc.xclbin_path = next();
+			else if (a == "--insts") o.rc.insts_path = next();
+			else if (a == "--kernel") o.rc.kernel_name = next();
+			else if (a == "--in") o.rc.input_bytes = xdna::cli::sizes(a, next());
+			else if (a == "--out") o.rc.output_bytes = number<size_t>(a, next());
+			else if (a == "--out-pos") o.rc.out_pos = number<int>(a, next());
+			else if (a == "--device") o.rc.device_index = number<unsigned>(a, next());
+			else if (a == "--socket") o.socket_path = next();
+			else if (a == "--benchmark-loop") o.benchmark = true;
+			else if (a == "--duty") o.duty = number<int>(a, next());
+			else if (a == "--period-ms") o.period_ms = number<int>(a, next());
+			else if (a == "--seconds") o.seconds = number<int>(a, next());
+			else if (a == "--timeout-ms") o.timeout_ms = number<int>(a, next());
+			else if (a == "--io-timeout-ms") o.io_timeout_ms = number<int>(a, next());
+			else if (a == "-h" || a == "--help") usage(argv[0], 0);
+			else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); usage(argv[0], 2); }
+		} catch (const std::invalid_argument& e) {
+			std::fprintf(stderr, "%s\n", e.what());
+			usage(argv[0], 2);
+		}
 	}
 	if (o.rc.xclbin_path.empty() || o.rc.insts_path.empty() || o.rc.output_bytes == 0) usage(argv[0], 2);
-	if (o.duty < 1 || o.duty > 100 || o.period_ms < 1) usage(argv[0], 2);
+	if (o.duty < 1 || o.duty > 100 || o.period_ms < 1 || o.timeout_ms < 1 || o.io_timeout_ms < 1) usage(argv[0], 2);
 	if (o.socket_path.empty()) o.socket_path = default_socket();
 	return o;
 }
@@ -156,73 +150,6 @@ int benchmark(xdna::XdnaRunner& r, const Options& o) {
 }
 
 // ---------------------------------------------------------------------------
-bool read_full(int fd, void* buf, size_t n) {
-	auto* p = static_cast<uint8_t*>(buf);
-	while (n) {
-		const ssize_t r = ::read(fd, p, n);
-		if (r == 0) return false;
-		if (r < 0) { if (errno == EINTR) continue; return false; }
-		p += r; n -= static_cast<size_t>(r);
-	}
-	return true;
-}
-
-bool write_full(int fd, const void* buf, size_t n) {
-	auto* p = static_cast<const uint8_t*>(buf);
-	while (n) {
-		const ssize_t w = ::send(fd, p, n, MSG_NOSIGNAL);
-		if (w < 0) { if (errno == EINTR) continue; return false; }
-		p += w; n -= static_cast<size_t>(w);
-	}
-	return true;
-}
-
-bool respond(int fd, int32_t status, std::span<const uint8_t> payload) {
-	uint8_t hdr[16];
-	const uint64_t n = payload.size();
-	std::memcpy(hdr, &kRspMagic, 4);
-	std::memcpy(hdr + 4, &status, 4);
-	std::memcpy(hdr + 8, &n, 8);
-	return write_full(fd, hdr, sizeof hdr) && (payload.empty() || write_full(fd, payload.data(), payload.size()));
-}
-
-bool respond_error(int fd, int32_t status, const std::string& msg) {
-	return respond(fd, status, {reinterpret_cast<const uint8_t*>(msg.data()), msg.size()});
-}
-
-//* Serve one connection until the client closes it. Returns false on protocol error.
-bool serve_client(int fd, xdna::XdnaRunner& r, const Options& o) {
-	for (;;) {
-		uint32_t magic = 0, n_in = 0;
-		if (!read_full(fd, &magic, 4)) return true; // clean close
-		if (magic != kReqMagic || !read_full(fd, &n_in, 4) || n_in > kMaxInputs) {
-			respond_error(fd, -EPROTO, "bad request header");
-			return false;
-		}
-		std::vector<uint64_t> sizes(n_in);
-		if (n_in && !read_full(fd, sizes.data(), n_in * 8)) return false;
-		if (n_in != r.num_inputs()) {
-			respond_error(fd, -EINVAL, "expected " + std::to_string(r.num_inputs()) + " inputs");
-			return false;
-		}
-		for (uint32_t i = 0; i < n_in; ++i) {
-			if (sizes[i] != r.config().input_bytes[i]) {
-				respond_error(fd, -EINVAL, "input " + std::to_string(i) + " must be " +
-				                               std::to_string(r.config().input_bytes[i]) + " bytes");
-				return false;
-			}
-			// Read straight into the pinned input BO: no intermediate copy.
-			if (!read_full(fd, r.input(i).data(), sizes[i])) return false;
-		}
-		try {
-			auto out = r.run(std::chrono::milliseconds(o.timeout_ms));
-			if (!respond(fd, 0, out)) return false;
-		} catch (const std::exception& e) {
-			if (!respond_error(fd, -EIO, e.what())) return false;
-		}
-	}
-}
-
 int serve(xdna::XdnaRunner& r, const Options& o) {
 	const int ls = ::socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
 	if (ls < 0) { perror("socket"); return 1; }
@@ -244,8 +171,10 @@ int serve(xdna::XdnaRunner& r, const Options& o) {
 		if (pr <= 0) continue;
 		const int c = ::accept4(ls, nullptr, nullptr, SOCK_CLOEXEC);
 		if (c < 0) continue;
+		xdna::proto::set_io_timeout(c, std::chrono::milliseconds(o.io_timeout_ms));
 		// The NPU context is a single serial resource; handle clients one at a time.
-		serve_client(c, r, o);
+		// serve_client returns on client close, a stalled request (io timeout) or g_stop.
+		xdna::proto::serve_client(c, r, std::chrono::milliseconds(o.timeout_ms), g_stop);
 		::close(c);
 	}
 	::close(ls);

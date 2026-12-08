@@ -13,6 +13,7 @@
 //                  output verified. Reports every 10 s; exits non-zero on any
 //                  mismatch, timeout or exception.
 
+#include "xdna_cli.hpp"
 #include "xdna_runner.hpp"
 #include "xdna_telemetry.hpp"
 
@@ -145,19 +146,27 @@ int main(int argc, char** argv) {
 	for (int i = 1; i < argc; ++i) {
 		std::string a = argv[i];
 		auto next = [&]() -> std::string { if (i + 1 >= argc) usage(argv[0]); return argv[++i]; };
-		if (a == "--xclbin") o.xclbin = next();
-		else if (a == "--insts") o.insts = next();
-		else if (a == "--kernel") o.kernel = next();
-		else if (a == "--elements") o.elements = std::stoull(next());
-		else if (a == "--contexts") o.contexts = std::stoi(next());
-		else if (a == "--bench-runs") o.bench_runs = std::stoi(next());
-		else if (a == "--minutes") o.minutes = std::stod(next());
-		else if (a == "--timeout-ms") o.timeout_ms = std::stoi(next());
-		else if (a == "--json") o.json = next();
-		else if (a == "--out-pos") o.out_pos = std::stoi(next());
-		else usage(argv[0]);
+		using xdna::cli::number;
+		try {
+			if (a == "--xclbin") o.xclbin = next();
+			else if (a == "--insts") o.insts = next();
+			else if (a == "--kernel") o.kernel = next();
+			else if (a == "--elements") o.elements = number<size_t>(a, next());
+			else if (a == "--contexts") o.contexts = number<int>(a, next());
+			else if (a == "--bench-runs") o.bench_runs = number<int>(a, next());
+			else if (a == "--minutes") o.minutes = number<double>(a, next());
+			else if (a == "--timeout-ms") o.timeout_ms = number<int>(a, next());
+			else if (a == "--json") o.json = next();
+			else if (a == "--out-pos") o.out_pos = number<int>(a, next());
+			else usage(argv[0]);
+		} catch (const std::invalid_argument& e) {
+			std::fprintf(stderr, "%s\n", e.what());
+			usage(argv[0]);
+		}
 	}
-	if (o.xclbin.empty() || o.insts.empty() || o.contexts < 1) usage(argv[0]);
+	if (o.xclbin.empty() || o.insts.empty() || o.contexts < 1 || o.elements == 0 || o.bench_runs < 0 ||
+	    o.minutes < 0 || o.timeout_ms < 1)
+		usage(argv[0]);
 	std::signal(SIGINT, [](int) { g_stop = true; });
 	std::signal(SIGTERM, [](int) { g_stop = true; });
 
