@@ -7,9 +7,9 @@ license = "MIT"
 
 [dependencies]
 anyhow = "1"
-nix = { version = "0.29", features = ["ioctl"] }
 prost = "0.13"
 rayon = "1.10"
+xdna-telemetry = { path = "../telemetry-rs" }
 
 [build-dependencies]
 cc = "1"

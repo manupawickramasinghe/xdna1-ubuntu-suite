@@ -1,0 +1,9 @@
+[package]
+name = "xdna-telemetry"
+version = "0.1.0"
+edition = "2021"
+description = "amdxdna NPU telemetry (GET_INFO / GET_ARRAY ioctls) without XRT"
+license = "MIT"
+
+[dependencies]
+nix = { version = "0.29", features = ["ioctl"] }

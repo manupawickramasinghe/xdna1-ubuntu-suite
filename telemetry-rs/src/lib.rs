@@ -1,5 +1,8 @@
 //! Minimal amdxdna telemetry over DRM_IOCTL_AMDXDNA_GET_INFO / GET_ARRAY.
 //! Struct layouts mirror include/uapi/drm/amdxdna_accel.h (kernel 7.1).
+//!
+//! Shared by xdna-top (monitor-rs) and npu-face (npu-face-rs). The C++
+//! equivalent is include/xdna_telemetry.hpp.
 
 use std::collections::{BTreeSet, HashMap};
 use std::fs;
@@ -26,6 +29,7 @@ const ARRAY_BO_USAGE: u32 = 6;
 
 const SENSOR_TYPE_POWER: u8 = 0;
 const SENSOR_TYPE_COLUMN_UTILIZATION: u8 = 1;
+// Reported for every context whenever the device is awake; not a load signal.
 pub const HWCTX_STATE_ACTIVE: u32 = 1;
 
 #[repr(C)]

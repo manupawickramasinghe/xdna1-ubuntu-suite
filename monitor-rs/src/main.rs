@@ -3,7 +3,7 @@
 //!   xdna-top              interactive TUI (q quit, w force-wake query, +/- interval)
 //!   xdna-top --once       print one sample and exit
 
-mod xdna;
+use xdna_telemetry as xdna;
 
 use std::collections::VecDeque;
 use std::io;

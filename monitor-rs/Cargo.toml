@@ -5,5 +5,5 @@ edition = "2024"
 
 [dependencies]
 crossterm = "0.29"
-nix = { version = "0.29", features = ["ioctl"] }
+xdna-telemetry = { path = "../telemetry-rs" }
 ratatui = "0.30"
