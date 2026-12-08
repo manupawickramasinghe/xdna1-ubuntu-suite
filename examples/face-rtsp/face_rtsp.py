@@ -3,11 +3,14 @@
 """Face recognition on an RTSP stream: YuNet detection + SFace embeddings.
 
   face_rtsp.py enroll --name me --seconds 20      # average embeddings of the largest face
-  face_rtsp.py run --seconds 60 [--embed iree]    # detect + recognise, log timings
+  face_rtsp.py run --seconds 60 [--embed npu]     # detect + recognise, log timings
 
-Embedding backends:
+Embedding backends (--embed):
   cpu   onnxruntime CPUExecutionProvider
-  iree  IREE runtime module compiled for the NPU (see compile_sface_iree.sh)
+  npu   convs and FC as bf16 matmuls on the NPU through IREE (npu_cnn.py)
+  iree  one IREE module for the whole model (--vmfb). There's no build script:
+        SFace doesn't compile for npu1 (see docs/FINDINGS.md), so in practice
+        this means a module compiled for the CPU and --device local-task.
 
 Enrolment data (a 128-d embedding) is stored locally in ./enrolled/<name>.npy.
 """
