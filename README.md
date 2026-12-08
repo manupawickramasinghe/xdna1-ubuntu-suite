@@ -10,6 +10,10 @@ PCI `1022:1502`, `RyzenAI-npu1`) on Ubuntu / Pop!_OS 24.04:
 | `scripts/install_xdna1_ubuntu.sh` | ✅ installed XRT 2.27.0 on Pop!_OS 24.04, `xrt-smi validate` PASS | Staged XRT + `xrt_plugin-amdxdna` builder/installer with a Pop!_OS flavor shim |
 | `runtime-cpp/` | ✅ verified on hardware: **10-min burn PASS, 6.3M runs, 0 errors** ([results](docs/results/README.md)) | XRT `.xclbin` runner, Unix-socket daemon, `xdna_burn` benchmark/burn test |
 | `monitor-rs/` | ✅ working, tested on 8600G | Standalone Rust TUI (`xdna-top`): AIE tile grid, utilisation chart, contexts, BO memory |
+| `telemetry-rs/` | ✅ used by `xdna-top` and `npu-face` | Rust telemetry crate, same rules as `xdna_telemetry.hpp` (never wakes a suspended NPU) |
+| `npu-face-rs/` | ✅ serving Frigate on the 8600G: ArcFace **127 ms** p50, every NPU layer validated | Runs face-embedding CNNs' conv/FC layers as bf16 matmuls on the NPU (small ONNX interpreter + XRT), serves embeddings over TCP |
+| `frigate-npu/` | ✅ deployed with Frigate on the 8600G | Frigate side: `device: npu` runner, System-page NPU usage hook, `npu-face` systemd unit |
+| `examples/face-rtsp/` | 🧪 experiment: correct, but 170 ms/face on the NPU vs 20 ms on CPU | RTSP face recognition (YuNet + SFace) with CPU and NPU (IREE) embedding backends |
 
 ## What the kernel actually exposes (verified on kernel 7.1, Ryzen 5 8600G)
 
@@ -52,11 +56,22 @@ Your user must be in the `render` group (`/dev/accel/accel0` is `root:render 066
 ## Layout
 
 ```text
-include/      amdxdna_accel.h (vendored UAPI), xdna_telemetry.hpp
-tools/        xdna_stat.cpp
-scripts/      install_xdna1_ubuntu.sh
-runtime-cpp/  XRT runner + daemon
-btop-patch/   patch for aristocratos/btop
-monitor-rs/   Rust TUI
-docs/         findings and design notes
+include/       amdxdna_accel.h (vendored UAPI), xdna_telemetry.hpp
+tools/         xdna_stat.cpp
+scripts/       XRT installer and NPU kernel helpers
+runtime-cpp/   XRT runner, daemon, burn test
+btop-patch/    patch for aristocratos/btop
+monitor-rs/    Rust TUI (xdna-top)
+telemetry-rs/  Rust telemetry crate shared by monitor-rs and npu-face-rs
+npu-face-rs/   face embeddings on the NPU (Rust), served to Frigate
+frigate-npu/   Frigate integration: runner, stats hook, systemd unit
+examples/      face-rtsp: RTSP face recognition experiments (Python)
+docs/          hardware findings, benchmark and burn-test results
+```
+
+The Rust components build independently:
+
+```bash
+cargo build --release --manifest-path monitor-rs/Cargo.toml                   # xdna-top, no XRT needed
+CC=gcc-14 CXX=g++-14 cargo build --release --manifest-path npu-face-rs/Cargo.toml   # needs XRT, see npu-face-rs/README.md
 ```
