@@ -42,5 +42,6 @@ install -Dm755 ~/.cache/xdna1-btop/build/btop ~/.local/bin/btop && hash -r
 On an 8600G the iGPU is `gpu0` and the NPU is `gpu1`:
 `shown_boxes = "proc mem gpu0 gpu1 cpu net"`. You can also press <kbd>6</kbd> in btop.
 
-Needs `g++-14` (btop uses `std::ranges::to`). The script copies the current
-`include/xdna_telemetry.hpp` over the copy embedded in the patch.
+Needs `g++-14` (btop uses `std::ranges::to`). The patch only touches btop's own sources; the script
+copies `include/xdna_telemetry.hpp` and `include/amdxdna_accel.h` from this repo into
+`src/linux/xdna/`. To apply the patch by hand, copy those two headers there yourself.

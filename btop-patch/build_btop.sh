@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Clone aristocratos/btop at a known-good commit, apply the XDNA NPU patch,
-# refresh the vendored telemetry headers from this repo, and build.
+# copy in the telemetry headers from this repo's include/, and build.
 #
 #   btop-patch/build_btop.sh            # build into ~/.cache/xdna1-btop/build/btop
 #   btop-patch/build_btop.sh --install  # also `sudo cmake --install` (to /usr/local)
@@ -23,12 +23,19 @@ if [[ ! -d "$SRC/.git" ]]; then
 fi
 cd "$SRC"
 git fetch -q origin
+# Start from a clean tree: a previous run that failed to build exits before
+# its cleanup below and leaves the patch applied.
+git reset -q --hard && git clean -qfd src/linux/xdna
 git checkout -q --detach "$BTOP_COMMIT"
 git apply --check "$HERE/0001-add-amdxdna-npu-support.patch"
 git apply "$HERE/0001-add-amdxdna-npu-support.patch"
+# The patch includes "xdna/xdna_telemetry.hpp"; the headers live in this repo only.
+mkdir -p src/linux/xdna
 cp "$REPO/include/xdna_telemetry.hpp" "$REPO/include/amdxdna_accel.h" src/linux/xdna/
 
-cmake -S . -B build -DBTOP_GPU=ON -DCMAKE_BUILD_TYPE=Release
+# btop's unit tests link GoogleTest and break when a hand-built gtest in
+# /usr/local shadows libgtest-dev's headers; only the btop binary is needed.
+cmake -S . -B build -DBTOP_GPU=ON -DCMAKE_BUILD_TYPE=Release -DBUILD_TESTING=OFF
 cmake --build build -j"$(nproc)"
 echo "Built: $SRC/build/btop"
 
