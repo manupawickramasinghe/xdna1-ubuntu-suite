@@ -11,7 +11,7 @@ jobs:
       XRT_COMMIT: 1ea5176dbcdd31bb1cbe035661f1127e2be22574
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get install -y --no-install-recommends uuid-dev protobuf-compiler
+      - run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends uuid-dev protobuf-compiler
       - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
 
       - name: Build xdna_stat and unit tests (vendored UAPI header)
@@ -58,7 +58,7 @@ jobs:
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get install -y --no-install-recommends shellcheck
+      - run: sudo apt-get update -q && sudo apt-get install -y --no-install-recommends shellcheck
       - name: Shell scripts
         run: |
           git ls-files -z '*.sh' | xargs -0 -n1 bash -n
