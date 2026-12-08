@@ -1,0 +1,47 @@
+# npu-face: Frigate face embeddings on the AMD XDNA NPU.
+#
+# Template unit: the instance name is the user it runs as (that user needs
+# the 'render' group, as for any NPU client). Paths live in
+# /etc/default/npu-face (see npu-face.env.example):
+#
+#   sudo install -m755 npu-face-rs/target/release/npu-face /usr/local/bin/
+#   sudo install -Dm644 -t /usr/local/share/npu-face/kernels npu-face-rs/kernels/*
+#   sudo install -m644 frigate-npu/npu-face.env.example /etc/default/npu-face   # then edit
+#   sudo install -m644 frigate-npu/npu-face@.service /etc/systemd/system/
+#   sudo systemctl enable --now npu-face@$USER
+#
+# Until Frigate has downloaded the model, the service fails to start and
+# is retried every RestartSec.
+
+[Unit]
+Description=npu-face: Frigate face embeddings on the AMD XDNA NPU (as %i)
+After=network.target
+
+[Service]
+User=%i
+Group=render
+EnvironmentFile=/etc/default/npu-face
+ExecStart=/usr/local/bin/npu-face serve --model ${NPU_FACE_MODEL} --listen ${NPU_FACE_LISTEN} --stats ${NPU_FACE_STATS}
+# XRT pins buffer objects; systemd services don't get limits.d memlock
+LimitMEMLOCK=infinity
+# On a failed NPU self-check npu-face exits; the restart re-validates every layer.
+Restart=on-failure
+RestartSec=5
+
+# Sandboxing. Device access is left open on purpose: XRT needs /dev/accel/*.
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=read-only
+PrivateTmp=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectControlGroups=yes
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+RestrictAddressFamilies=AF_UNIX AF_INET AF_INET6 AF_NETLINK
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target
