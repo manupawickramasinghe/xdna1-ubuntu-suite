@@ -113,8 +113,28 @@ pub struct Model {
     consts: HashMap<String, Tensor>,
     nodes: Vec<Node>,
     pub input: String,
+    /// declared dims of the graph input (None: symbolic or unknown); empty if
+    /// the model doesn't declare a shape
+    pub input_dims: Vec<Option<usize>>,
+    /// input shape the weights were packed for (set by the first run)
+    packed_for: Option<Vec<usize>>,
     pub output: String,
     pub npu_ops: usize,
+}
+
+/// Dims of a tensor-typed graph input: Some(n) when fixed, None when symbolic.
+fn declared_dims(v: &onnx::ValueInfoProto) -> Vec<Option<usize>> {
+    use onnx::{tensor_shape_proto::dimension::Value as Dim, type_proto::Value as Type};
+    let Some(Type::TensorType(t)) = v.r#type.as_ref().and_then(|t| t.value.as_ref()) else { return Vec::new() };
+    let Some(shape) = t.shape.as_ref() else { return Vec::new() };
+    shape
+        .dim
+        .iter()
+        .map(|d| match d.value {
+            Some(Dim::DimValue(n)) if n > 0 => Some(n as usize),
+            _ => None,
+        })
+        .collect()
 }
 
 fn conv_weight_matrix(w: &Tensor) -> Vec<f32> {
@@ -133,7 +153,11 @@ fn conv_weight_matrix(w: &Tensor) -> Vec<f32> {
 impl Model {
     pub fn load(path: &str) -> Result<Self> {
         let bytes = std::fs::read(path).with_context(|| format!("reading {path}"))?;
-        let model = onnx::ModelProto::decode(bytes.as_slice()).context("decoding ONNX")?;
+        Self::from_bytes(&bytes).with_context(|| format!("loading {path}"))
+    }
+
+    pub fn from_bytes(bytes: &[u8]) -> Result<Self> {
+        let model = onnx::ModelProto::decode(bytes).context("decoding ONNX")?;
         let g = model.graph.ok_or_else(|| anyhow!("model has no graph"))?;
 
         let mut consts = HashMap::new();
@@ -159,10 +183,24 @@ impl Model {
                 packed: None,
             });
         }
-        let input = g.input.iter().map(|i| i.name().to_string()).find(|n| !consts.contains_key(n)).ok_or_else(|| anyhow!("no graph input"))?;
-        let output = g.output[0].name().to_string();
+        let input_info = g.input.iter().find(|i| !consts.contains_key(i.name())).ok_or_else(|| anyhow!("no graph input"))?;
+        let (input, input_dims) = (input_info.name().to_string(), declared_dims(input_info));
+        let output = g.output.first().ok_or_else(|| anyhow!("no graph output"))?.name().to_string();
 
-        let mut m = Model { profile: HashMap::new(), validate: false, spot: None, worst_layer: None, npu_convs: 0, consts, nodes, input, output, npu_ops: 0 };
+        let mut m = Model {
+            profile: HashMap::new(),
+            validate: false,
+            spot: None,
+            worst_layer: None,
+            npu_convs: 0,
+            consts,
+            nodes,
+            input,
+            input_dims,
+            packed_for: None,
+            output,
+            npu_ops: 0,
+        };
         m.fold_batchnorm();
         m.mark_matmuls();
         Ok(m)
@@ -259,6 +297,14 @@ impl Model {
     }
 
     pub fn run(&mut self, mm: &mut dyn Matmul, x: Tensor) -> Result<Tensor> {
+        // Weights are packed for the M and K of the first input's shape. Any
+        // other shape indexed past the packed tiles (a panic) or, for the FC
+        // layer, silently used the wrong K (a wrong embedding).
+        match &self.packed_for {
+            Some(s) if *s != x.shape => bail!("input shape {:?} differs from {:?}, which the weights were packed for", x.shape, s),
+            Some(_) => {}
+            None => self.packed_for = Some(x.shape.clone()),
+        }
         let mut env: HashMap<String, Tensor> = HashMap::new();
         env.insert(self.input.clone(), x);
         let mut npu_ops = 0;
@@ -275,7 +321,7 @@ impl Model {
                     _ => src.data.len() / src.shape.last().unwrap(),
                 };
                 let (b, k, nn) = self.weight_matrix(n);
-                let packed = mm.pack(&b, m, k, nn);
+                let packed = mm.pack(&b, m, k, nn)?;
                 self.nodes[idx].packed = Some(packed);
             }
             let n = &self.nodes[idx];
@@ -467,7 +513,9 @@ fn im2col_row(
                 let lo = if off >= 0 { 0 } else { ((-off) as usize).div_ceil(sw) };
                 let hi = if (wd as isize - off) <= 0 { 0 } else { (((wd as isize - off) as usize) + sw - 1) / sw };
                 for ox in lo..hi.min(ow) {
-                    put(ox * k + col, src[(ox * sw) as usize + off as usize]);
+                    // off < 0 with padding; lo keeps the sum >= 0. (`off as usize`
+                    // wrapped, which overflowed in debug builds.)
+                    put(ox * k + col, src[((ox * sw) as isize + off) as usize]);
                 }
             }
         }

@@ -62,6 +62,12 @@ Protocol: request `"XFQ1" | u32 n,c,h,w | f32[n*c*h*w]`; response `"XFR1" | i32 
 f32[n*dim]` (an error message when status ≠ 0). The Frigate side is `NpuServiceRunner`
 (`device: npu` in `face_recognition`).
 
+`c, h, w` must be the model's input shape (taken from the ONNX graph: 3×112×112 for ArcFace) and
+`1 ≤ n ≤ 64`. Anything else gets `-EINVAL` before the payload is read. Each connection gets its
+own thread (up to 16) while NPU work runs one request at a time. A client may idle up to 5 min
+between requests, and once a request has started every read and write must make progress
+within 10 s, so a stalled client can't block the others.
+
 ## Results (Ryzen 5 8600G)
 
 | Model | NPU vs onnxruntime | Latency |

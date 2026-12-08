@@ -72,7 +72,7 @@ impl PackedB {
 
 pub trait Matmul: Send {
     /// Prepare B[k,n] (row-major f32) for matmuls with `m` rows of A.
-    fn pack(&self, b: &[f32], m: usize, k: usize, n: usize) -> PackedB;
+    fn pack(&self, b: &[f32], m: usize, k: usize, n: usize) -> Result<PackedB>;
     /// C[m,n] = A[m,k] (row-major f32) x B.
     fn matmul(&mut self, a: &[f32], m: usize, b: &PackedB) -> Result<Vec<f32>>;
     /// Whether matmul_bf16 is supported (lets im2col emit bf16 directly).
@@ -132,9 +132,9 @@ pub struct CpuMatmul {
 }
 
 impl Matmul for CpuMatmul {
-    fn pack(&self, b: &[f32], _m: usize, k: usize, n: usize) -> PackedB {
+    fn pack(&self, b: &[f32], _m: usize, k: usize, n: usize) -> Result<PackedB> {
         let b = if self.bf16_inputs { b.iter().map(|&v| round_bf16(v)).collect() } else { b.to_vec() };
-        PackedB::Cpu { k, n, b }
+        Ok(PackedB::Cpu { k, n, b })
     }
     fn matmul(&mut self, a: &[f32], m: usize, b: &PackedB) -> Result<Vec<f32>> {
         let PackedB::Cpu { k, n, b } = b else { bail!("CPU matmul got NPU-packed weights") };
@@ -341,9 +341,9 @@ impl Drop for NpuMatmul {
 }
 
 impl Matmul for NpuMatmul {
-    fn pack(&self, b: &[f32], m: usize, k: usize, n: usize) -> PackedB {
+    fn pack(&self, b: &[f32], m: usize, k: usize, n: usize) -> Result<PackedB> {
         if m < self.cpu_max_m {
-            return PackedB::Cpu { k, n, b: b.iter().map(|&v| round_bf16(v)).collect() };
+            return Ok(PackedB::Cpu { k, n, b: b.iter().map(|&v| round_bf16(v)).collect() });
         }
         let ki = self.best_kernel(m, k, n);
         let (h, tk, tn) = (self.kernels[ki].h, self.kernels[ki].tk, self.kernels[ki].tn);
@@ -353,7 +353,9 @@ impl Matmul for NpuMatmul {
             for nb in 0..n.div_ceil(tn) {
                 let mut err = [0 as c_char; 512];
                 let id = unsafe { xmm_b_new(h, err.as_mut_ptr(), 512) };
-                assert!(id >= 0, "allocating NPU weight buffer: {}", err_str(&err));
+                if id < 0 {
+                    bail!("allocating NPU weight buffer: {}", err_str(&err));
+                }
                 let tile = unsafe { std::slice::from_raw_parts_mut(xmm_b_ptr(h, id), tk * tn) };
                 let w = tn.min(n - nb * tn);
                 tile.par_chunks_mut(tn).enumerate().for_each(|(kk, dst)| {
@@ -366,12 +368,14 @@ impl Matmul for NpuMatmul {
                     }
                 });
                 let rc = unsafe { xmm_b_sync(h, id, err.as_mut_ptr(), 512) };
-                assert!(rc == 0, "syncing NPU weight buffer: {}", err_str(&err));
+                if rc != 0 {
+                    bail!("syncing NPU weight buffer: {}", err_str(&err));
+                }
                 row.push(id);
             }
             b_ids.push(row);
         }
-        PackedB::Npu { k, n, kernel: ki, b_ids }
+        Ok(PackedB::Npu { k, n, kernel: ki, b_ids })
     }
 
     fn matmul(&mut self, a: &[f32], m: usize, b: &PackedB) -> Result<Vec<f32>> {
