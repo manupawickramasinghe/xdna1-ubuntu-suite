@@ -1,0 +1,36 @@
+name: release
+# Push a tag like v0.2.0 to publish the XRT-free tools (xdna_stat, xdna-top)
+# as a GitHub release. npu-face and its NPU kernels need XRT/mlir-aie and the
+# hardware to validate, so they are attached by hand from a machine that has
+# them: scripts/package_npu_kernels.sh, then gh release upload <tag> build/npu-face-kernels.tar.gz
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: write
+jobs:
+  tools:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build xdna_stat
+        run: |
+          cmake -S . -B build -DCMAKE_CXX_FLAGS=-DXDNA_USE_VENDORED_UAPI -DXDNA_BUILD_RUNTIME=OFF
+          cmake --build build -j --target xdna_stat
+      - name: Build xdna-top
+        run: cargo build --release --locked --manifest-path monitor-rs/Cargo.toml
+      - name: Package
+        run: |
+          name="xdna1-tools-${GITHUB_REF_NAME}-linux-x86_64"
+          mkdir -p "dist/$name"
+          cp build/xdna_stat monitor-rs/target/release/xdna-top LICENSE "dist/$name/"
+          tar -C dist --sort=name --owner=0 --group=0 --numeric-owner -czf "dist/$name.tar.gz" "$name"
+          (cd dist && sha256sum "$name.tar.gz" > SHA256SUMS)
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # The release may already exist (e.g. kernels were uploaded first).
+          gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1 ||
+            gh release create "$GITHUB_REF_NAME" --verify-tag --generate-notes
+          gh release upload "$GITHUB_REF_NAME" dist/*.tar.gz dist/SHA256SUMS --clobber
