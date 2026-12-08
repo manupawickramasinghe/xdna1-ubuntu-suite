@@ -400,7 +400,7 @@ fn handle_client(mut s: TcpStream, worker: &Mutex<Worker>, chw: [usize; 3], st: 
         if s.read_exact(&mut buf).is_err() {
             return;
         }
-        let data: Vec<f32> = buf.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+        let data: Vec<f32> = buf.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
         // The lock is held only while embedding, not while reading or writing.
         let outcome = lock(worker).embed(n, chw, &data, st);
         let sent = match outcome {
@@ -632,7 +632,7 @@ mod tests {
             send(&mut c, REQ_MAGIC, [2, 2, 4, 4], &[a.clone(), b.clone()].concat());
             let (status, n, dim, p) = recv(&mut c);
             assert_eq!((status, n, dim), (0, 2, 3));
-            let got: Vec<f32> = p.chunks_exact(4).map(|b| f32::from_le_bytes(b.try_into().unwrap())).collect();
+            let got: Vec<f32> = p.as_chunks::<4>().0.iter().map(|b| f32::from_le_bytes(*b)).collect();
             assert_eq!(got, want);
         }
     }

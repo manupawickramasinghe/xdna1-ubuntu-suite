@@ -9,8 +9,9 @@ use crate::npu::{Matmul, PackedB};
 use anyhow::{anyhow, bail, Context, Result};
 use prost::Message;
 use rayon::prelude::*;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
+#[allow(clippy::all)] // prost-generated
 pub mod onnx {
     include!(concat!(env!("OUT_DIR"), "/onnx.rs"));
 }
@@ -35,14 +36,14 @@ fn tensor_from_proto(t: &onnx::TensorProto) -> Result<(Vec<usize>, Vec<f32>)> {
     let data: Vec<f32> = match t.data_type() {
         1 => {
             if !raw.is_empty() {
-                raw.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
+                raw.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect()
             } else {
                 t.float_data.clone()
             }
         }
         7 => {
             if !raw.is_empty() {
-                raw.chunks_exact(8).map(|c| i64::from_le_bytes(c.try_into().unwrap()) as f32).collect()
+                raw.as_chunks::<8>().0.iter().map(|c| i64::from_le_bytes(*c) as f32).collect()
             } else {
                 t.int64_data.iter().map(|&v| v as f32).collect()
             }
@@ -214,7 +215,7 @@ impl Model {
                 *uses.entry(i.clone()).or_default() += 1;
             }
         }
-        let mut drop = vec![false; self.nodes.len()];
+        let mut folded = HashSet::new();
         for bi in 0..self.nodes.len() {
             if self.nodes[bi].op != "BatchNormalization" {
                 continue;
@@ -247,13 +248,12 @@ impl Model {
             conv.inputs.truncate(2);
             conv.inputs.push(bname);
             conv.output = bn_out;
-            drop[bi] = true;
+            folded.insert(bi);
         }
         let mut i = 0;
         self.nodes.retain(|_| {
-            let keep = !drop[i];
             i += 1;
-            keep
+            !folded.contains(&(i - 1))
         });
     }
 
@@ -446,7 +446,7 @@ impl Model {
 /// numpy-style broadcasting for elementwise binary ops.
 fn binary(a: &Tensor, b: &Tensor, f: impl Fn(f32, f32) -> f32 + Sync) -> Result<Tensor> {
     let r = a.shape.len().max(b.shape.len());
-    let pad = |s: &[usize]| -> Vec<usize> { std::iter::repeat(1).take(r - s.len()).chain(s.iter().copied()).collect() };
+    let pad = |s: &[usize]| -> Vec<usize> { std::iter::repeat_n(1, r - s.len()).chain(s.iter().copied()).collect() };
     let (sa, sb) = (pad(&a.shape), pad(&b.shape));
     let mut out = vec![0usize; r];
     for i in 0..r {
@@ -511,7 +511,7 @@ fn im2col_row(
                 // valid ox range: 0 <= ox*sw + j*dw - pl < wd
                 let off = (j * dw) as isize - pl as isize;
                 let lo = if off >= 0 { 0 } else { ((-off) as usize).div_ceil(sw) };
-                let hi = if (wd as isize - off) <= 0 { 0 } else { (((wd as isize - off) as usize) + sw - 1) / sw };
+                let hi = if (wd as isize - off) <= 0 { 0 } else { ((wd as isize - off) as usize).div_ceil(sw) };
                 for ox in lo..hi.min(ow) {
                     // off < 0 with padding; lo keeps the sum >= 0. (`off as usize`
                     // wrapped, which overflowed in debug builds.)
@@ -631,4 +631,175 @@ fn conv(
         y.par_chunks_mut(oh * ow).enumerate().for_each(|(o, plane)| plane.iter_mut().for_each(|v| *v += b.data[o]));
     }
     Ok(Tensor::new(vec![1, oc, oh, ow], y))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::npu::CpuMatmul;
+    use crate::testutil::{float, input, int, ints, model_bytes, node, tensor, weights};
+
+    /// Exact f32 matmuls, so results can be compared tightly with a reference.
+    fn exact() -> CpuMatmul {
+        CpuMatmul { bf16_inputs: false }
+    }
+
+    fn assert_close(got: &[f32], want: &[f32]) {
+        assert_eq!(got.len(), want.len());
+        let worst = got.iter().zip(want).map(|(a, b)| (a - b).abs()).fold(0f32, f32::max);
+        assert!(worst < 1e-4, "max abs error {worst}");
+    }
+
+    /// Direct convolution, `group` = 1 or C (depthwise). Weights [OC, C/group, kh, kw].
+    #[allow(clippy::too_many_arguments)]
+    fn conv_ref(x: &[f32], [c, h, w]: [usize; 3], wt: &[f32], [oc, kh, kw]: [usize; 3], bias: &[f32], s: [usize; 2], d: [usize; 2], p: [usize; 4], group: usize) -> (Vec<f32>, usize, usize) {
+        let oh = (h + p[0] + p[2] - d[0] * (kh - 1) - 1) / s[0] + 1;
+        let ow = (w + p[1] + p[3] - d[1] * (kw - 1) - 1) / s[1] + 1;
+        let cpg = c / group; // input channels per group
+        let mut y = vec![0f32; oc * oh * ow];
+        for o in 0..oc {
+            let g = o / (oc / group);
+            for oy in 0..oh {
+                for ox in 0..ow {
+                    let mut acc = bias[o];
+                    for cg in 0..cpg {
+                        let ci = g * cpg + cg;
+                        for i in 0..kh {
+                            for j in 0..kw {
+                                let yy = (oy * s[0] + i * d[0]) as isize - p[0] as isize;
+                                let xx = (ox * s[1] + j * d[1]) as isize - p[1] as isize;
+                                if yy >= 0 && xx >= 0 && (yy as usize) < h && (xx as usize) < w {
+                                    acc += wt[((o * cpg + cg) * kh + i) * kw + j] * x[(ci * h + yy as usize) * w + xx as usize];
+                                }
+                            }
+                        }
+                    }
+                    y[(o * oh + oy) * ow + ox] = acc;
+                }
+            }
+        }
+        (y, oh, ow)
+    }
+
+    fn run1(bytes: Vec<u8>, x: Tensor) -> Tensor {
+        Model::from_bytes(&bytes).unwrap().run(&mut exact(), x).unwrap()
+    }
+
+    #[test]
+    fn conv_with_stride_dilation_and_uneven_padding_matches_direct() {
+        let (c, h, w, oc, kh, kw) = (3, 7, 6, 4, 3, 2);
+        let (wt, b, x) = (weights(oc * c * kh * kw, 1), weights(oc, 2), weights(c * h * w, 3));
+        let (s, d, p) = ([2, 1], [1, 2], [1, 0, 2, 1]);
+        let bytes = model_bytes(
+            vec![node("Conv", &["x", "w", "b"], "y", vec![ints("strides", &[2, 1]), ints("dilations", &[1, 2]), ints("pads", &[1, 0, 2, 1])])],
+            vec![tensor("w", &[4, 3, 3, 2], &wt), tensor("b", &[4], &b)],
+            input("x", None),
+            "y",
+        );
+        let y = run1(bytes, Tensor::new(vec![1, c, h, w], x.clone()));
+        let (want, oh, ow) = conv_ref(&x, [c, h, w], &wt, [oc, kh, kw], &b, s, d, p, 1);
+        assert_eq!(y.shape, vec![1, oc, oh, ow]);
+        assert_close(&y.data, &want);
+    }
+
+    #[test]
+    fn depthwise_conv_matches_direct() {
+        let (c, h, w) = (3, 5, 5);
+        let (wt, b, x) = (weights(c * 9, 4), weights(c, 5), weights(c * h * w, 6));
+        let bytes = model_bytes(
+            vec![node("Conv", &["x", "w", "b"], "y", vec![int("group", 3), ints("pads", &[1, 1, 1, 1])])],
+            vec![tensor("w", &[3, 1, 3, 3], &wt), tensor("b", &[3], &b)],
+            input("x", None),
+            "y",
+        );
+        let y = run1(bytes, Tensor::new(vec![1, c, h, w], x.clone()));
+        let (want, _, _) = conv_ref(&x, [c, h, w], &wt, [c, 3, 3], &b, [1, 1], [1, 1], [1, 1, 1, 1], c);
+        assert_close(&y.data, &want);
+    }
+
+    #[test]
+    fn batchnorm_is_folded_into_the_conv() {
+        let (c, h, w, oc) = (2, 4, 4, 3);
+        let (wt, x) = (weights(oc * c * 9, 7), weights(c * h * w, 8));
+        let (scale, bias, mean) = (weights(oc, 9), weights(oc, 10), weights(oc, 11));
+        let var: Vec<f32> = weights(oc, 12).iter().map(|v| v + 1.0).collect();
+        let conv = node("Conv", &["x", "w"], "c", vec![ints("pads", &[1, 1, 1, 1])]);
+        let bn = node("BatchNormalization", &["c", "s", "bb", "m", "v"], "y", vec![float("epsilon", 1e-3)]);
+        let inits = vec![
+            tensor("w", &[3, 2, 3, 3], &wt),
+            tensor("s", &[3], &scale),
+            tensor("bb", &[3], &bias),
+            tensor("m", &[3], &mean),
+            tensor("v", &[3], &var),
+        ];
+        let m = Model::from_bytes(&model_bytes(vec![conv, bn], inits, input("x", None), "y")).unwrap();
+        assert_eq!(m.nodes.iter().map(|n| n.op.as_str()).collect::<Vec<_>>(), ["Conv"], "BN should be folded");
+        let mut m = m;
+        let y = m.run(&mut exact(), Tensor::new(vec![1, c, h, w], x.clone())).unwrap();
+        let (mut want, oh, ow) = conv_ref(&x, [c, h, w], &wt, [oc, 3, 3], &[0.0; 3], [1, 1], [1, 1], [1, 1, 1, 1], 1);
+        for (o, plane) in want.chunks_mut(oh * ow).enumerate() {
+            let k = scale[o] / (var[o] + 1e-3).sqrt();
+            plane.iter_mut().for_each(|v| *v = (*v - mean[o]) * k + bias[o]);
+        }
+        assert_close(&y.data, &want);
+    }
+
+    #[test]
+    fn binary_broadcasts_like_numpy() {
+        let a = Tensor::new(vec![2, 3, 1], (0..6).map(|v| v as f32).collect());
+        let b = Tensor::new(vec![4], vec![10.0, 20.0, 30.0, 40.0]);
+        let y = binary(&a, &b, |x, y| x + y).unwrap();
+        assert_eq!(y.shape, vec![2, 3, 4]);
+        for i in 0..6 {
+            for k in 0..4 {
+                assert_eq!(y.data[i * 4 + k], i as f32 + b.data[k]);
+            }
+        }
+        let c = Tensor::new(vec![3], vec![0.0; 3]);
+        assert!(binary(&b, &c, |x, y| x + y).is_err(), "4 vs 3 must not broadcast");
+    }
+
+    #[test]
+    fn gemm_applies_trans_b_alpha_beta_and_bias() {
+        let (a, bt, bias) = (vec![1.0, 2.0, 3.0], vec![1.0, 0.0, -1.0, 2.0, 1.0, 0.5], vec![0.25, -0.5]);
+        let bytes = model_bytes(
+            vec![node("Gemm", &["x", "b", "c"], "y", vec![int("transB", 1), float("alpha", 0.5), float("beta", 2.0)])],
+            vec![tensor("b", &[2, 3], &bt), tensor("c", &[2], &bias)],
+            input("x", None),
+            "y",
+        );
+        let y = run1(bytes, Tensor::new(vec![1, 3], a));
+        // B^T rows: [1, 0, -1] and [2, 1, 0.5]
+        assert_close(&y.data, &[0.5 * (1.0 - 3.0) + 2.0 * 0.25, 0.5 * (2.0 + 2.0 + 1.5) + 2.0 * -0.5]);
+    }
+
+    #[test]
+    fn pool_flatten_and_reshape() {
+        let x: Vec<f32> = (0..8).map(|v| v as f32).collect(); // [1, 2, 2, 2]
+        for tail in [node("Flatten", &["g"], "y", vec![int("axis", 1)]), node("Reshape", &["g", "shape"], "y", vec![])] {
+            let bytes = model_bytes(
+                vec![node("GlobalAveragePool", &["x"], "g", vec![]), tail],
+                vec![tensor("shape", &[2], &[0.0, -1.0])],
+                input("x", None),
+                "y",
+            );
+            let y = run1(bytes, Tensor::new(vec![1, 2, 2, 2], x.clone()));
+            assert_eq!(y.shape, vec![1, 2]);
+            assert_close(&y.data, &[1.5, 5.5]);
+        }
+    }
+
+    #[test]
+    fn prelu_scales_negatives_per_channel() {
+        let bytes = model_bytes(vec![node("PRelu", &["x", "a"], "y", vec![])], vec![tensor("a", &[2], &[0.5, 2.0])], input("x", None), "y");
+        let y = run1(bytes, Tensor::new(vec![1, 2, 1, 2], vec![-1.0, 3.0, -1.0, 3.0]));
+        assert_eq!(y.data, vec![-0.5, 3.0, -2.0, 3.0]);
+    }
+
+    #[test]
+    fn unsupported_ops_are_an_error() {
+        let bytes = model_bytes(vec![node("Softmax", &["x"], "y", vec![])], vec![], input("x", None), "y");
+        let e = Model::from_bytes(&bytes).unwrap().run(&mut exact(), Tensor::new(vec![1, 2], vec![0.0; 2])).unwrap_err();
+        assert!(e.to_string().contains("Softmax is not supported"), "{e}");
+    }
 }

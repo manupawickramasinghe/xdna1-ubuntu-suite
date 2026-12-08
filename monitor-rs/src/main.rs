@@ -115,21 +115,21 @@ fn run(term: &mut DefaultTerminal, app: &mut App) -> io::Result<()> {
     loop {
         term.draw(|f| draw(f, app))?;
         let timeout = next.saturating_duration_since(Instant::now());
-        if event::poll(timeout)? {
-            if let Event::Key(k) = event::read()? {
-                if k.kind != KeyEventKind::Press {
-                    continue;
+        if event::poll(timeout)?
+            && let Event::Key(k) = event::read()?
+        {
+            if k.kind != KeyEventKind::Press {
+                continue;
+            }
+            match k.code {
+                KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
+                KeyCode::Char('w') => {
+                    app.force_wake = true;
+                    next = Instant::now();
                 }
-                match k.code {
-                    KeyCode::Char('q') | KeyCode::Esc => return Ok(()),
-                    KeyCode::Char('w') => {
-                        app.force_wake = true;
-                        next = Instant::now();
-                    }
-                    KeyCode::Char('+') => app.interval = (app.interval + Duration::from_millis(250)).min(Duration::from_secs(10)),
-                    KeyCode::Char('-') => app.interval = app.interval.saturating_sub(Duration::from_millis(250)).max(Duration::from_millis(250)),
-                    _ => {}
-                }
+                KeyCode::Char('+') => app.interval = (app.interval + Duration::from_millis(250)).min(Duration::from_secs(10)),
+                KeyCode::Char('-') => app.interval = app.interval.saturating_sub(Duration::from_millis(250)).max(Duration::from_millis(250)),
+                _ => {}
             }
         }
         if Instant::now() >= next {
@@ -220,8 +220,8 @@ fn draw_grid(f: &mut Frame, area: Rect, app: &App) {
 
     for (kind, row) in rows {
         let mut spans = vec![Span::raw(format!("{kind} r{row} "))];
-        for c in 0..cols {
-            let (glyph, style) = match owner[c] {
+        for (c, own) in owner.iter().enumerate() {
+            let (glyph, style) = match *own {
                 Some(ci) => {
                     let color = CTX_COLORS[ci % CTX_COLORS.len()];
                     if s.busy_cols.get(c).copied().unwrap_or(false) {

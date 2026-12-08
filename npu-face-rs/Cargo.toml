@@ -19,3 +19,9 @@ prost-build = "0.13"
 opt-level = 3
 lto = "thin"
 codegen-units = 1
+
+[features]
+default = ["xrt"]
+# The NPU backend: compiles shim/xmm_shim.cpp and links libxrt_coreutil.
+# --no-default-features builds the CPU paths and tests without XRT (CI).
+xrt = []
