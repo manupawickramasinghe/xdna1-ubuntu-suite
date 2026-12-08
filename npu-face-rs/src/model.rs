@@ -36,14 +36,14 @@ fn tensor_from_proto(t: &onnx::TensorProto) -> Result<(Vec<usize>, Vec<f32>)> {
     let data: Vec<f32> = match t.data_type() {
         1 => {
             if !raw.is_empty() {
-                raw.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect()
+                raw.as_chunks::<4>().0.iter().map(|c| f32::from_le_bytes(*c)).collect()
             } else {
                 t.float_data.clone()
             }
         }
         7 => {
             if !raw.is_empty() {
-                raw.chunks_exact(8).map(|c| i64::from_le_bytes(c.try_into().unwrap()) as f32).collect()
+                raw.as_chunks::<8>().0.iter().map(|c| i64::from_le_bytes(*c) as f32).collect()
             } else {
                 t.int64_data.iter().map(|&v| v as f32).collect()
             }
