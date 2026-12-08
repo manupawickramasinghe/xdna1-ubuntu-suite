@@ -2,6 +2,8 @@ name: ci
 on: [push, pull_request]
 permissions:
   contents: read
+env:
+  CARGO_TERM_COLOR: always
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -9,26 +11,59 @@ jobs:
       XRT_COMMIT: 1ea5176dbcdd31bb1cbe035661f1127e2be22574
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get install -y --no-install-recommends uuid-dev shellcheck
-      - name: Build xdna_stat (vendored UAPI header)
+      - run: sudo apt-get install -y --no-install-recommends uuid-dev protobuf-compiler
+      - run: rustup toolchain install stable --profile minimal --component clippy && rustup default stable
+
+      - name: Build xdna_stat and unit tests (vendored UAPI header)
         run: |
           cmake -S . -B build -DCMAKE_CXX_FLAGS=-DXDNA_USE_VENDORED_UAPI
           cmake --build build -j
+      - name: C++ unit tests
+        run: ctest --test-dir build --output-on-failure
+
       - name: Fetch XRT public headers
+        # Headers only, laid out like an XRT install, so code using XRT compiles (nothing links).
         run: |
-          git clone -q --filter=blob:none --no-checkout https://github.com/Xilinx/XRT.git xrt
-          git -C xrt sparse-checkout set --no-cone 'src/runtime_src/core/include/*' 'src/CMake/config/version-slim.h.in'
-          git -C xrt checkout -q "$XRT_COMMIT"
-          mkdir -p stub/xrt/detail
-          sed 's/@[A-Za-z_]*@/0/g' xrt/src/CMake/config/version-slim.h.in > stub/xrt/detail/version-slim.h
-      - name: Compile-check runtime-cpp against XRT headers
+          git clone -q --filter=blob:none --no-checkout https://github.com/Xilinx/XRT.git "$RUNNER_TEMP/xrt-src"
+          git -C "$RUNNER_TEMP/xrt-src" sparse-checkout set --no-cone 'src/runtime_src/core/include/*' 'src/CMake/config/version-slim.h.in'
+          git -C "$RUNNER_TEMP/xrt-src" checkout -q "$XRT_COMMIT"
+          mkdir -p "$RUNNER_TEMP/xrt/include/xrt/detail"
+          cp -r "$RUNNER_TEMP/xrt-src/src/runtime_src/core/include/." "$RUNNER_TEMP/xrt/include/"
+          sed 's/@[A-Za-z_]*@/0/g' "$RUNNER_TEMP/xrt-src/src/CMake/config/version-slim.h.in" > "$RUNNER_TEMP/xrt/include/xrt/detail/version-slim.h"
+      - name: Compile-check XRT code (runtime-cpp, kernel_check)
         run: |
-          for f in xdna_daemon xdna_burn; do
-            g++ -std=c++20 -fsyntax-only -Wall -Wextra -Iruntime-cpp -Iinclude -Istub -Ixrt/src/runtime_src/core/include runtime-cpp/$f.cpp
+          for f in runtime-cpp/xdna_daemon.cpp runtime-cpp/xdna_burn.cpp npu-face-rs/tools/kernel_check.cpp; do
+            g++ -std=c++20 -fsyntax-only -Wall -Wextra -Iruntime-cpp -Iinclude -I"$RUNNER_TEMP/xrt/include" "$f"
           done
-      - name: Build xdna-top
-        run: cargo build --release --manifest-path monitor-rs/Cargo.toml
-      - name: Check scripts
+
+      - name: telemetry-rs
         run: |
-          bash -n scripts/install_xdna1_ubuntu.sh btop-patch/build_btop.sh
-          shellcheck -S error scripts/install_xdna1_ubuntu.sh btop-patch/build_btop.sh
+          cargo clippy --locked --manifest-path telemetry-rs/Cargo.toml --all-targets -- -D warnings
+          cargo test --locked --manifest-path telemetry-rs/Cargo.toml
+      - name: monitor-rs (xdna-top)
+        run: |
+          cargo clippy --locked --manifest-path monitor-rs/Cargo.toml --all-targets -- -D warnings
+          cargo build --locked --release --manifest-path monitor-rs/Cargo.toml
+      - name: npu-face-rs
+        env:
+          XRT_ROOT: ${{ runner.temp }}/xrt
+        run: |
+          # Without XRT: the ONNX interpreter, CPU matmul and serve tests.
+          cargo test --locked --manifest-path npu-face-rs/Cargo.toml --no-default-features
+          cargo clippy --locked --manifest-path npu-face-rs/Cargo.toml --all-targets --no-default-features -- -D warnings
+          # With the NPU backend: type-checks it and compiles the C++ shim against XRT's headers.
+          cargo clippy --locked --manifest-path npu-face-rs/Cargo.toml --all-targets -- -D warnings
+
+  lint:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get install -y --no-install-recommends shellcheck
+      - name: Shell scripts
+        run: |
+          git ls-files -z '*.sh' | xargs -0 -n1 bash -n
+          git ls-files -z '*.sh' | xargs -0 shellcheck -S error
+      - name: Python (ruff)
+        run: git ls-files -z '*.py' | xargs -0 pipx run ruff==0.15.20 check
+      - name: Workflows (actionlint)
+        run: pipx run actionlint-py==1.7.12.25 .github/workflows/*.yml

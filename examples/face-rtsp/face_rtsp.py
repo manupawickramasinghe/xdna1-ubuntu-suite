@@ -146,7 +146,9 @@ def cmd_run(a):
         if a.snapshot and time.time() - snap_t > 5:
             cv2.imwrite(a.snapshot, cv2.resize(frame, (960, 540)))
             snap_t = time.time()
-    p = lambda xs, q: float(np.percentile(xs, q)) if xs else 0.0
+    def p(xs, q):
+        return float(np.percentile(xs, q)) if xs else 0.0
+
     out = {
         "backend": a.embed,
         "frames": stats["frames"],
@@ -170,8 +172,12 @@ def main():
     ap.add_argument("--score", type=float, default=0.7)
     ap.add_argument("--min-size", type=int, default=40, help="ignore faces narrower than this (px)")
     sub = ap.add_subparsers(dest="cmd", required=True)
-    e = sub.add_parser("enroll"); e.add_argument("--name", required=True); e.add_argument("--seconds", type=float, default=20)
-    r = sub.add_parser("run"); r.add_argument("--seconds", type=float, default=60); r.add_argument("--snapshot", default=None)
+    e = sub.add_parser("enroll")
+    e.add_argument("--name", required=True)
+    e.add_argument("--seconds", type=float, default=20)
+    r = sub.add_parser("run")
+    r.add_argument("--seconds", type=float, default=60)
+    r.add_argument("--snapshot", default=None)
     a = ap.parse_args()
     {"enroll": cmd_enroll, "run": cmd_run}[a.cmd](a)
 
