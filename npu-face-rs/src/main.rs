@@ -17,8 +17,6 @@
 
 mod model;
 mod npu;
-#[allow(dead_code)]
-mod telemetry;
 #[cfg(test)]
 mod testutil;
 
@@ -30,6 +28,7 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
+use xdna_telemetry as telemetry;
 
 const REQ_MAGIC: u32 = u32::from_le_bytes(*b"XFQ1");
 const RSP_MAGIC: u32 = u32::from_le_bytes(*b"XFR1");

@@ -6,7 +6,7 @@ fn main() {
         .cpp(true)
         .std("c++20")
         .file("shim/xmm_shim.cpp")
-        .include("shim")
+        .include("../runtime-cpp") // xdna_runner.hpp
         .include(format!("{xrt}/include"))
         .flag_if_supported("-Wno-unused-parameter")
         .compile("xmm_shim");
@@ -16,6 +16,6 @@ fn main() {
     println!("cargo:rustc-link-lib=dylib=stdc++");
     println!("cargo:rustc-link-arg=-Wl,-rpath,{xrt}/lib");
     println!("cargo:rerun-if-changed=shim/xmm_shim.cpp");
-    println!("cargo:rerun-if-changed=shim/xdna_runner.hpp");
+    println!("cargo:rerun-if-changed=../runtime-cpp/xdna_runner.hpp");
     println!("cargo:rerun-if-changed=proto/onnx.proto");
 }
