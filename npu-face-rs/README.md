@@ -4,17 +4,35 @@ Runs ONNX face-embedding CNNs (SFace, Frigate's ArcFace) with every regular conv
 fully-connected layer executed as **bf16 matmuls on the XDNA1 NPU** through XRT, and serves them to
 Frigate over TCP.
 
-* `kernels/` has three fixed-shape mlir-aie (`whole_array`, v1.3.4, 4 columns) bf16×bf16→f32 matmul
-  kernels sized for ArcFace's ResNet stages: `512x1152x128`, `256x2304x256`, `256x4608x256`. Each is
+* `kernels/` (not in git) holds three fixed-shape mlir-aie (`whole_array`, v1.3.4, 4 columns)
+  bf16×bf16→f32 matmul kernels sized for ArcFace's ResNet stages: `512x1152x128`, `256x2304x256`, `256x4608x256`. Each is
   exact against a double-precision reference (error ≈ 1e-7·√K, i.e. f32 accumulation) and runs
   ~0.7–1.0 TFLOP/s. The host picks the cheapest kernel per layer (calls × (measured µs + host
   overhead)), packs that layer's weights once into pinned NPU buffers, and keeps two tiles in flight
-  (double buffering). `kernels-generic/` holds smaller general-purpose tiles.
+  (double buffering). `kernels-generic/` holds smaller general-purpose tiles (not distributed).
 * `kernels-unsafe/512x576x128` is exact alone but **corrupts tiles when it shares the NPU with
   `256x2304x256`** (up to 61–89% max error in some K=576 layers). Not loaded.
 * `src/model.rs` is a small ONNX interpreter. Conv (group = 1) runs via im2col on the NPU. Depthwise
   conv, PReLU, BatchNorm (folded into convs at load), Add/Mul/Sub/... run on the CPU (rayon).
 * `shim/xmm_shim.cpp` is a C ABI over the XRT runner from `runtime-cpp/`.
+
+## Kernels
+
+The `.xclbin` kernels aren't committed. Their SHA-256s are, in `kernels.sha256`. Either:
+
+* **download** the validated set from a GitHub release; every file is checked against
+  `kernels.sha256` before it's installed into `kernels/`:
+  ```bash
+  scripts/fetch_npu_kernels.sh            # latest release, or pass a tag
+  ```
+* or **build** them with mlir-aie: `scripts/build_npu_kernels.sh` (a rebuild may not match
+  `kernels.sha256` byte for byte; `npu-face selftest` is what validates them).
+
+To publish a kernel set: run `npu-face selftest`, then `scripts/package_npu_kernels.sh` (add
+`--update` after a rebuild and commit `kernels.sha256`), then
+`gh release upload <tag> build/npu-face-kernels.tar.gz`.
+
+## Build and run
 
 ```bash
 CC=gcc-14 CXX=g++-14 cargo build --release
