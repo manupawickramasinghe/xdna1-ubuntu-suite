@@ -1,7 +1,34 @@
+# Build output
 build/
 target/
 *.o
+compile_commands.json
+npu-face-rs/tools/kernel_check
+
+# NPU kernels (compiled xclbins + instruction streams). Built locally with
+# scripts/build_npu_kernels.sh; never committed.
 *.xclbin
 *.bin
+*.vmfb
+npu-face-rs/kernels/
+npu-face-rs/kernels-generic/
+npu-face-rs/kernels-unsafe/*
+!npu-face-rs/kernels-unsafe/README.md
+
+# Models and biometric data (face embeddings must never be committed)
+*.onnx
+*.npy
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+ironenv/
+.ruff_cache/
+
+# Logs from local runs
+*.out
+
+# Measured results are committed on purpose
 !docs/**
-npu-face-rs/target/
