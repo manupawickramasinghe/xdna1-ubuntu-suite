@@ -1,8 +1,8 @@
 name: release
-# Push a tag like v0.2.0 to publish the XRT-free tools (xdna_stat, xdna-top)
-# as a GitHub release. npu-face and its NPU kernels need XRT/mlir-aie and the
-# hardware to validate, so they are attached by hand from a machine that has
-# them: scripts/package_npu_kernels.sh, then gh release upload <tag> build/npu-face-kernels.tar.gz
+# scripts/release.sh pushes a v* tag and creates the release with the NPU
+# kernels attached; this workflow then builds the XRT-free tools (xdna_stat,
+# xdna-top) and attaches them. The kernels need mlir-aie and the hardware to
+# validate, so they come from the maintainer's machine, not CI.
 on:
   push:
     tags: ["v*"]

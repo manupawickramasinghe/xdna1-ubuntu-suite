@@ -58,7 +58,7 @@ Your user must be in the `render` group (`/dev/accel/accel0` is `root:render 066
 ```text
 include/       amdxdna_accel.h (vendored UAPI), xdna_telemetry.hpp
 tools/         xdna_stat.cpp
-scripts/       XRT installer and NPU kernel helpers
+scripts/       XRT installer, NPU kernel helpers, release script
 runtime-cpp/   XRT runner, daemon, burn test
 btop-patch/    patch for aristocratos/btop
 monitor-rs/    Rust TUI (xdna-top)

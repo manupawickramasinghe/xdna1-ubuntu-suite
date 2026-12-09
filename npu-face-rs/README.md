@@ -28,9 +28,10 @@ The `.xclbin` kernels aren't committed. Their SHA-256s are, in `kernels.sha256`.
 * or **build** them with mlir-aie: `scripts/build_npu_kernels.sh` (a rebuild may not match
   `kernels.sha256` byte for byte; `npu-face selftest` is what validates them).
 
-To publish a kernel set: run `npu-face selftest`, then `scripts/package_npu_kernels.sh` (add
-`--update` after a rebuild and commit `kernels.sha256`), then
-`gh release upload <tag> build/npu-face-kernels.tar.gz`.
+To publish a kernel set: run `npu-face selftest`; after a rebuild, also run
+`scripts/package_npu_kernels.sh --update` and commit `kernels.sha256`. Then
+`scripts/release.sh <tag>` (from an up-to-date `main`) tags it and publishes the release with the
+kernels attached; `--dry-run` runs every check without publishing.
 
 ## Build and run
 
